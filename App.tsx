@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { 
     Play, Pause, Music, Video, AlertCircle, CheckCircle2, 
     Loader2, Sparkles, ChevronRight, Upload, RefreshCw, 
-    Edit3, ArrowLeft, Image as ImageIcon, Film, Download, Layers, Key
+    Edit3, ArrowLeft, Image as ImageIcon, Film, Download, Layers, Key, Palette, Smartphone, Monitor
 } from 'lucide-react';
 import VisualizerCanvas, { VisualizerHandle } from './components/VisualizerCanvas';
 import { parseLrc, formatTime } from './utils/lrcParser';
@@ -18,12 +18,23 @@ const fileToBase64 = (file: File): Promise<string> => {
   });
 };
 
+const ART_STYLES = [
+  "Cinematic", "Anime", "Cyberpunk", "Watercolor", 
+  "Pixel Art", "3D Render", "Oil Painting", "Abstract",
+  "Kawaii MEOWACC"
+];
+
 type Step = 'upload' | 'processing' | 'studio' | 'export';
+type AspectRatio = '16:9' | '9:16';
 
 const App: React.FC = () => {
   // Global Flow
   const [hasApiKey, setHasApiKey] = useState(false);
   const [currentStep, setCurrentStep] = useState<Step>('upload');
+  
+  // Settings
+  const [selectedStyle, setSelectedStyle] = useState<string>("Cinematic");
+  const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   
   // Audio
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
@@ -201,7 +212,8 @@ const App: React.FC = () => {
         // 2. Parallel Execution of Analysis
         // We do NOT generate images here to avoid hanging. Images are queue-based.
         const lyricsPromise = generateLrcFromAudio(base64Data, file.type);
-        const storyboardPromise = generateStoryboardFromAudio(base64Data, file.type);
+        // Pass selectedStyle to storyboard generator
+        const storyboardPromise = generateStoryboardFromAudio(base64Data, file.type, selectedStyle);
 
         const [lyricsResult, storyboardResult] = await Promise.allSettled([lyricsPromise, storyboardPromise]);
 
@@ -219,7 +231,7 @@ const App: React.FC = () => {
             const rawScenes = storyboardResult.value;
             // Validate scenes
             const safeScenes = Array.isArray(rawScenes) && rawScenes.length > 0 ? rawScenes : [{
-                time: 0, description: "Start", prompt: "Abstract cinematic music visualization, nebula, 8k"
+                time: 0, description: "Start", prompt: `Abstract ${selectedStyle} music visualization, 8k`
             }];
 
             const sceneObjects: Scene[] = safeScenes.map((s: any, idx: number) => ({
@@ -336,7 +348,7 @@ const App: React.FC = () => {
 
   const renderUpload = () => (
     <div className="flex flex-col items-center justify-center min-h-[80vh] animate-in fade-in zoom-in-95 duration-700">
-      <div className="text-center mb-16 relative">
+      <div className="text-center mb-10 relative">
         <div className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-64 bg-indigo-500/20 rounded-full blur-[100px]" />
         <h1 className="text-7xl font-black text-transparent bg-clip-text bg-gradient-to-r from-indigo-200 via-white to-indigo-200 tracking-tighter mb-4">
           KaraokeGenie
@@ -346,10 +358,33 @@ const App: React.FC = () => {
         </p>
       </div>
 
-      <label className="group relative cursor-pointer w-full max-w-xl aspect-[3/1]">
+      {/* Style Selector */}
+      <div className="w-full max-w-2xl mb-8">
+        <div className="flex items-center gap-2 mb-3 text-slate-300 font-medium px-1">
+            <Palette className="w-4 h-4 text-indigo-400" />
+            <span>Select Visual Style</span>
+        </div>
+        <div className="grid grid-cols-4 gap-3">
+            {ART_STYLES.map(style => (
+                <button
+                    key={style}
+                    onClick={() => setSelectedStyle(style)}
+                    className={`px-4 py-3 rounded-xl border text-sm font-medium transition-all ${
+                        selectedStyle === style 
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/25' 
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:border-slate-700'
+                    }`}
+                >
+                    {style}
+                </button>
+            ))}
+        </div>
+      </div>
+
+      <label className="group relative cursor-pointer w-full max-w-2xl aspect-[4/1]">
         <input type="file" accept="audio/*" onChange={handleAudioUpload} className="hidden" />
         <div className="absolute inset-0 bg-gradient-to-r from-indigo-500 to-purple-600 rounded-2xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500" />
-        <div className="absolute inset-0 bg-slate-900 border border-slate-700 group-hover:border-indigo-500/50 rounded-2xl flex flex-col items-center justify-center gap-4 transition-all duration-300">
+        <div className="absolute inset-0 bg-slate-900 border border-slate-700 group-hover:border-indigo-500/50 rounded-2xl flex flex-col items-center justify-center gap-3 transition-all duration-300">
             <Upload className="w-8 h-8 text-indigo-400 group-hover:scale-110 transition-transform" />
             <div className="text-center">
                 <span className="text-slate-200 font-medium text-lg">Drop your audio file</span>
@@ -384,7 +419,7 @@ const App: React.FC = () => {
             />
             <StatusRow 
                 icon={Film} 
-                label="Designing Visual Storyboard" 
+                label={`Designing ${selectedStyle} Storyboard`}
                 status={processingStatus.storyboard as any} 
             />
         </div>
@@ -402,6 +437,14 @@ const App: React.FC = () => {
     const completedScenes = scenes.filter(s => s.status === 'completed').length;
     const totalScenes = scenes.length;
     const progressPercent = totalScenes > 0 ? (completedScenes / totalScenes) * 100 : 0;
+    
+    // Determine container size based on aspect ratio
+    const containerClass = aspectRatio === '16:9' 
+        ? "aspect-video w-full max-h-full" 
+        : "aspect-[9/16] h-full max-h-full";
+
+    const canvasWidth = aspectRatio === '16:9' ? 1920 : 1080;
+    const canvasHeight = aspectRatio === '16:9' ? 1080 : 1920;
     
     return (
     <div className="flex h-screen overflow-hidden bg-slate-950">
@@ -477,10 +520,32 @@ const App: React.FC = () => {
         <div className="flex-1 flex flex-col relative z-10">
             {/* Header */}
             <div className="h-14 border-b border-slate-800 flex items-center justify-between px-6 bg-slate-900/30 backdrop-blur-md">
-                 <button onClick={() => setCurrentStep('upload')} className="flex items-center gap-2 text-slate-500 hover:text-white transition-colors text-sm">
-                    <ArrowLeft className="w-4 h-4" /> Start Over
-                 </button>
-                 <div className="font-semibold text-slate-200 text-sm tracking-wide">STUDIO MODE</div>
+                 <div className="flex items-center gap-4">
+                     <button onClick={() => setCurrentStep('upload')} className="flex items-center gap-2 text-slate-500 hover:text-white transition-colors text-sm">
+                        <ArrowLeft className="w-4 h-4" /> Start Over
+                     </button>
+                     <div className="h-4 w-px bg-slate-800"></div>
+                     <div className="flex bg-slate-800/50 rounded-lg p-0.5">
+                         <button 
+                            onClick={() => setAspectRatio('16:9')}
+                            className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-2 transition-all ${aspectRatio === '16:9' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-slate-200'}`}
+                         >
+                            <Monitor className="w-3 h-3" /> 16:9
+                         </button>
+                         <button 
+                            onClick={() => setAspectRatio('9:16')}
+                            className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-2 transition-all ${aspectRatio === '9:16' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-slate-200'}`}
+                         >
+                            <Smartphone className="w-3 h-3" /> 9:16
+                         </button>
+                     </div>
+                 </div>
+                 
+                 <div className="font-semibold text-slate-200 text-sm tracking-wide flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse"></span>
+                    STUDIO MODE
+                 </div>
+
                  <button 
                     onClick={() => setCurrentStep('export')}
                     className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded text-sm font-medium transition-all flex items-center gap-2"
@@ -491,14 +556,14 @@ const App: React.FC = () => {
             
             {/* Canvas Area */}
             <div className="flex-1 bg-black relative flex items-center justify-center overflow-hidden p-8">
-                 <div className="aspect-video w-full max-h-full shadow-2xl ring-1 ring-slate-800 relative bg-slate-900 rounded-lg overflow-hidden">
+                 <div className={`${containerClass} shadow-2xl ring-1 ring-slate-800 relative bg-slate-900 rounded-lg overflow-hidden transition-all duration-500`}>
                     <VisualizerCanvas
                         ref={visualizerRef}
                         lyrics={parsedLyrics}
                         scenes={scenes}
                         currentTime={currentTime}
-                        width={1920}
-                        height={1080}
+                        width={canvasWidth}
+                        height={canvasHeight}
                         isPlaying={isPlaying}
                         analyser={analyser}
                     />
@@ -575,7 +640,16 @@ const App: React.FC = () => {
     </div>
   )};
 
-  const renderExport = () => (
+  const renderExport = () => {
+     // Export logic also needs to respect Aspect Ratio for display
+     const containerClass = aspectRatio === '16:9' 
+        ? "relative w-[80vw] aspect-video" 
+        : "relative h-[80vh] aspect-[9/16]";
+     
+     const canvasWidth = aspectRatio === '16:9' ? 1920 : 1080;
+     const canvasHeight = aspectRatio === '16:9' ? 1080 : 1920;
+
+     return (
      <div className="flex flex-col items-center justify-center h-screen bg-black relative">
         <div className="absolute top-8 left-8 z-50">
              <button onClick={() => setCurrentStep('studio')} className="text-white/50 hover:text-white flex items-center gap-2 transition-colors">
@@ -583,14 +657,14 @@ const App: React.FC = () => {
              </button>
         </div>
 
-        <div className="relative w-[80vw] aspect-video bg-black shadow-2xl ring-1 ring-slate-800 rounded-lg overflow-hidden group">
+        <div className={`${containerClass} bg-black shadow-2xl ring-1 ring-slate-800 rounded-lg overflow-hidden group transition-all duration-500`}>
             <VisualizerCanvas
                 ref={visualizerRef}
                 lyrics={parsedLyrics}
                 scenes={scenes}
                 currentTime={currentTime}
-                width={1920}
-                height={1080}
+                width={canvasWidth}
+                height={canvasHeight}
                 isPlaying={isPlaying}
                 analyser={analyser}
             />
@@ -627,7 +701,7 @@ const App: React.FC = () => {
              </div>
         )}
      </div>
-  );
+  )};
 
   return (
     <>

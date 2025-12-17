@@ -18,7 +18,7 @@ export const generateBackgroundImage = async (prompt: string): Promise<string> =
     contents: {
       parts: [
         {
-          text: `Generate a cinematic, atmospheric 4k wallpaper. Style: ${prompt}. No text.`,
+          text: `Generate a high-quality 4k wallpaper. Style: ${prompt}. No text.`,
         },
       ],
     },
@@ -63,9 +63,15 @@ export const generateLrcFromAudio = async (audioBase64: string, mimeType: string
   return text;
 };
 
-export const generateStoryboardFromAudio = async (audioBase64: string, mimeType: string): Promise<any[]> => {
+export const generateStoryboardFromAudio = async (audioBase64: string, mimeType: string, style: string): Promise<any[]> => {
   const ai = getClient();
   
+  // Expand custom style description if needed
+  let stylePrompt = style;
+  if (style === "Kawaii MEOWACC") {
+      stylePrompt = "MEOWACC style: playful, kawaii-tech visual language blending pastel Y2K internet aesthetics with cozy cat-themed charm. Early-2000s web culture reborn, soft gradients, bubbly shapes, expressive neko energy. Pastel color palettes (pinks, blues, lavenders, creams), rounded shapes, soft glow effects, sparkles. Cat motifs (ears, paws, whiskers) as visual accents.";
+  }
+
   // We ask for a structured JSON response defining the visual scenes
   const response = await ai.models.generateContent({
     model: 'gemini-2.5-flash',
@@ -79,7 +85,7 @@ export const generateStoryboardFromAudio = async (audioBase64: string, mimeType:
             3. 'prompt': A highly descriptive, artistic visual prompt for an image generator that captures the mood of this specific section.
             
             GUIDELINES:
-            - VISUAL STYLE: Cinematic, 8k resolution, highly detailed, atmospheric lighting (volumetric fog, god rays).
+            - VISUAL STYLE: ${stylePrompt}. 8k resolution, high fidelity.
             - CAMERA WORK: Vary camera angles significantly between sections. Use keywords like "Wide establishing shot", "Extreme close-up", "Dutch angle", "Overhead drone shot", "Low angle looking up".
             - PROGRESSION: The visual intensity should match the song's energy.
             - THEME: Maintain a cohesive narrative theme but change the perspective and environment dynamics.
