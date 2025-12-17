@@ -55,11 +55,74 @@ export const generateLrcFromText = async (rawText: string, songDuration: number)
   
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
-      contents: prompt,
+      contents: { parts: [{ text: prompt }] },
     });
   
     let text = response.text || "";
     // Basic cleanup to remove markdown code blocks if present
     text = text.replace(/```lrc/g, '').replace(/```/g, '').trim();
     return text;
-  };
+};
+
+export const generateLrcFromAudio = async (audioBase64: string, mimeType: string): Promise<string> => {
+  const ai = getClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-2.5-flash',
+    contents: {
+      parts: [
+        {
+            text: "Listen to this audio. Transcribe the lyrics and format them as a standard LRC file. Timestamps must be extremely accurate to the vocals [mm:ss.xx]. Return ONLY the LRC content, no code blocks."
+        },
+        {
+          inlineData: {
+            mimeType: mimeType,
+            data: audioBase64
+          }
+        }
+      ]
+    },
+  });
+
+  let text = response.text || "";
+  text = text.replace(/```lrc/g, '').replace(/```/g, '').trim();
+  return text;
+};
+
+export const generateLyricsFromTopic = async (topic: string): Promise<string> => {
+    const ai = getClient();
+    const prompt = `Write a song about "${topic}". 
+    Format it as LRC with estimated timestamps for a 3 minute song. 
+    Structure: Verse 1, Chorus, Verse 2, Chorus, Bridge, Chorus.
+    Return ONLY the LRC content.`;
+  
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: { parts: [{ text: prompt }] },
+    });
+  
+    let text = response.text || "";
+    text = text.replace(/```lrc/g, '').replace(/```/g, '').trim();
+    return text;
+};
+
+export const generateMoodPromptFromAudio = async (audioBase64: string, mimeType: string): Promise<string> => {
+  const ai = getClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-2.5-flash',
+    contents: {
+      parts: [
+        {
+            text: "Listen to this audio. Describe a visual art style and specific scene for a background image that perfectly matches the mood, genre, and emotion of the song. Be concise and descriptive, suitable for an image generation prompt. Example output: 'A melancholic rainy window looking out at a city skyline, lo-fi aesthetic, purple and blue hues'."
+        },
+        {
+          inlineData: {
+            mimeType: mimeType,
+            data: audioBase64
+          }
+        }
+      ]
+    },
+  });
+
+  return response.text || "";
+};

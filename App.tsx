@@ -1,38 +1,58 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Play, Pause, Download, Wand2, Music, Type, Video, AlertCircle } from 'lucide-react';
+import { Play, Pause, Music, Video, AlertCircle, CheckCircle2, Loader2, Sparkles, ChevronRight, Upload, RefreshCw, Edit3, ArrowLeft } from 'lucide-react';
 import VisualizerCanvas, { VisualizerHandle } from './components/VisualizerCanvas';
 import { parseLrc, formatTime } from './utils/lrcParser';
 import { LyricLine, RecorderState } from './types';
-import { generateBackgroundImage, generateLrcFromText } from './services/geminiService';
+import { generateBackgroundImage, generateLrcFromAudio, generateMoodPromptFromAudio } from './services/geminiService';
 
 // Default sample lyrics
-const DEFAULT_LRC = `[00:04.00] Welcome to KaraokeGenie
-[00:08.00] Load an audio file to start
-[00:12.00] Paste your LRC lyrics here
-[00:16.00] Or use AI to generate a vibe
-[00:20.00] Then record your video!
-`;
+const DEFAULT_LRC = `[00:00.00] ...`;
+
+const fileToBase64 = (file: File): Promise<string> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = error => reject(error);
+  });
+};
+
+type Step = 'upload' | 'processing' | 'studio' | 'export';
 
 const App: React.FC = () => {
-  // --- State ---
+  // --- Global State ---
+  const [currentStep, setCurrentStep] = useState<Step>('upload');
+  
+  // --- Audio State ---
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
+  const [audioFile, setAudioFile] = useState<File | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  
+  // --- Content State ---
   const [lrcContent, setLrcContent] = useState(DEFAULT_LRC);
-  const [parsedLyrics, setParsedLyrics] = useState<LyricLine[]>(parseLrc(DEFAULT_LRC));
+  const [parsedLyrics, setParsedLyrics] = useState<LyricLine[]>([]);
   const [backgroundImage, setBackgroundImage] = useState<string | null>(null);
-  const [bgPrompt, setBgPrompt] = useState("");
-  const [isGeneratingImg, setIsGeneratingImg] = useState(false);
+  
+  // --- Processing State ---
+  const [processingStatus, setProcessingStatus] = useState({
+    lyrics: 'idle', // idle, loading, success, error
+    art: 'idle'
+  });
+  
+  // --- Recorder State ---
   const [recorderState, setRecorderState] = useState<RecorderState>(RecorderState.IDLE);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  
+  // --- Audio Graph State ---
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
 
   // --- Refs ---
   const audioRef = useRef<HTMLAudioElement>(null);
   const visualizerRef = useRef<VisualizerHandle>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const destRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
 
   // --- Effects ---
@@ -65,19 +85,96 @@ const App: React.FC = () => {
     };
   }, [recorderState]);
 
-  // --- Audio Handling ---
-  const handleAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // --- Audio System Initialization ---
+  const initAudioSystem = useCallback(() => {
+    if (audioContextRef.current || !audioRef.current) return;
+
+    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    const ctx = new AudioContextClass();
+    const analyserNode = ctx.createAnalyser();
+    analyserNode.fftSize = 256; 
+
+    const source = ctx.createMediaElementSource(audioRef.current);
+    source.connect(analyserNode);
+    analyserNode.connect(ctx.destination);
+
+    audioContextRef.current = ctx;
+    sourceNodeRef.current = source;
+    setAnalyser(analyserNode);
+  }, []);
+
+  // --- Core Handlers ---
+
+  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setAudioSrc(url);
-      setCurrentTime(0);
-      setIsPlaying(false);
+    if (!file) return;
+
+    // Reset State
+    setAudioFile(file);
+    const url = URL.createObjectURL(file);
+    setAudioSrc(url);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setLrcContent(DEFAULT_LRC);
+    setBackgroundImage(null);
+    setErrorMsg(null);
+    
+    // Move to Processing
+    setCurrentStep('processing');
+    
+    // Trigger Automation
+    await processAudio(file);
+  };
+
+  const processAudio = async (file: File) => {
+    try {
+        const base64Full = await fileToBase64(file);
+        const base64Data = base64Full.split(',')[1];
+        
+        // Parallel Execution
+        const lyricsPromise = (async () => {
+            setProcessingStatus(prev => ({ ...prev, lyrics: 'loading' }));
+            try {
+                const lrc = await generateLrcFromAudio(base64Data, file.type);
+                setLrcContent(lrc);
+                setProcessingStatus(prev => ({ ...prev, lyrics: 'success' }));
+            } catch (e) {
+                console.error("Lyrics error", e);
+                setProcessingStatus(prev => ({ ...prev, lyrics: 'error' }));
+            }
+        })();
+
+        const artPromise = (async () => {
+            setProcessingStatus(prev => ({ ...prev, art: 'loading' }));
+            try {
+                const prompt = await generateMoodPromptFromAudio(base64Data, file.type);
+                const img = await generateBackgroundImage(prompt);
+                setBackgroundImage(img);
+                setProcessingStatus(prev => ({ ...prev, art: 'success' }));
+            } catch (e) {
+                console.error("Art error", e);
+                setProcessingStatus(prev => ({ ...prev, art: 'error' }));
+            }
+        })();
+
+        await Promise.allSettled([lyricsPromise, artPromise]);
+        
+        // Auto advance after short delay to let user see green checks
+        setTimeout(() => {
+            setCurrentStep('studio');
+        }, 1500);
+
+    } catch (err: any) {
+        setErrorMsg("Critical error processing file: " + err.message);
+        setCurrentStep('upload');
     }
   };
 
-  const togglePlay = () => {
+  const togglePlay = async () => {
     if (!audioRef.current) return;
+    if (!audioContextRef.current) initAudioSystem();
+    if (audioContextRef.current?.state === 'suspended') await audioContextRef.current.resume();
+
     if (isPlaying) {
       audioRef.current.pause();
     } else {
@@ -94,93 +191,28 @@ const App: React.FC = () => {
     }
   };
 
-  // --- AI Features ---
-  const handleGenerateImage = async () => {
-    if (!bgPrompt) return;
-    setIsGeneratingImg(true);
-    setErrorMsg(null);
-    try {
-      const b64 = await generateBackgroundImage(bgPrompt);
-      setBackgroundImage(b64);
-    } catch (err: any) {
-      setErrorMsg("Failed to generate image. Check your API key.");
-      console.error(err);
-    } finally {
-      setIsGeneratingImg(false);
-    }
-  };
-
-  const handleSmartFormat = async () => {
-     if (!audioRef.current) {
-         setErrorMsg("Please load audio first to estimate duration.");
-         return;
-     }
-     setIsGeneratingImg(true); // Reuse loading state
-     try {
-         const newLrc = await generateLrcFromText(lrcContent, audioRef.current.duration || 180);
-         setLrcContent(newLrc);
-     } catch (err) {
-         setErrorMsg("Failed to format lyrics.");
-     } finally {
-         setIsGeneratingImg(false);
-     }
-  };
-
-  // --- Recording Logic ---
+  // --- Recorder Logic ---
   const startRecording = async () => {
     if (!audioRef.current || !visualizerRef.current) return;
-    
-    setErrorMsg(null);
     setRecorderState(RecorderState.RECORDING);
 
     try {
       const canvas = visualizerRef.current.getCanvas();
       if (!canvas) throw new Error("Canvas not found");
+      if (!audioContextRef.current) initAudioSystem();
+      const ctx = audioContextRef.current!;
+      if (ctx.state === 'suspended') await ctx.resume();
 
-      // 1. Setup Audio Context if not exists
-      if (!audioContextRef.current) {
-        const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-        audioContextRef.current = new Ctx();
-      }
-      const ctx = audioContextRef.current;
+      const dest = ctx.createMediaStreamDestination();
+      if (sourceNodeRef.current) sourceNodeRef.current.connect(dest);
 
-      // 2. Create Source Node (only once)
-      if (!sourceNodeRef.current) {
-        sourceNodeRef.current = ctx.createMediaElementSource(audioRef.current);
-      }
+      const canvasStream = canvas.captureStream(30);
+      const audioTrack = dest.stream.getAudioTracks()[0];
+      if (audioTrack) canvasStream.addTrack(audioTrack);
 
-      // 3. Create Destination for Recorder
-      if (!destRef.current) {
-        destRef.current = ctx.createMediaStreamDestination();
-        // Connect source to BOTH destination (recording) and speakers
-        sourceNodeRef.current.connect(destRef.current);
-        sourceNodeRef.current.connect(ctx.destination);
-      }
-      
-      // Resume context if suspended
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
-      }
-
-      // 4. Capture Canvas Stream
-      const canvasStream = canvas.captureStream(30); // 30 FPS
-      const audioTrack = destRef.current.stream.getAudioTracks()[0];
-      
-      if (audioTrack) {
-        canvasStream.addTrack(audioTrack);
-      } else {
-        console.warn("No audio track found for recording");
-      }
-
-      // 5. Setup Recorder
-      const recorder = new MediaRecorder(canvasStream, {
-        mimeType: 'video/webm;codecs=vp9'
-      });
-      
+      const recorder = new MediaRecorder(canvasStream, { mimeType: 'video/webm;codecs=vp9' });
       const chunks: Blob[] = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
-      };
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
 
       recorder.onstop = () => {
         const blob = new Blob(chunks, { type: 'video/webm' });
@@ -194,212 +226,298 @@ const App: React.FC = () => {
       };
 
       mediaRecorderRef.current = recorder;
-
-      // 6. Start Process
       audioRef.current.currentTime = 0;
       setCurrentTime(0);
       recorder.start();
       audioRef.current.play();
       setIsPlaying(true);
-
     } catch (err: any) {
-      console.error(err);
       setErrorMsg("Recording failed: " + err.message);
       setRecorderState(RecorderState.IDLE);
     }
   };
 
   const finishRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+    if (mediaRecorderRef.current?.state === 'recording') {
       mediaRecorderRef.current.stop();
-      if (audioRef.current) {
-        audioRef.current.pause();
-        setIsPlaying(false);
-      }
+      audioRef.current?.pause();
+      setIsPlaying(false);
     }
   };
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col p-4 md:p-8">
-      
-      <header className="mb-8 flex flex-col md:flex-row justify-between items-center gap-4">
-        <div>
-          <h1 className="text-3xl font-bold bg-gradient-to-r from-indigo-400 to-purple-400 bg-clip-text text-transparent">
-            KaraokeGenie
-          </h1>
-          <p className="text-slate-400 text-sm">AI-Powered Visualizer & Video Maker</p>
-        </div>
-        
-        <div className="flex items-center gap-2">
-            {/* Hidden Audio Element */}
-            <audio ref={audioRef} src={audioSrc || undefined} crossOrigin="anonymous" />
-            
-             <button
-              onClick={() => document.getElementById('audio-upload')?.click()}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm font-medium transition-colors"
-            >
-              <Music className="w-4 h-4" />
-              {audioSrc ? 'Change Song' : 'Upload Song'}
+  // --- Renders ---
+
+  // 1. Upload Step
+  const renderUpload = () => (
+    <div className="flex flex-col items-center justify-center h-full animate-in fade-in zoom-in-95 duration-500">
+      <div className="text-center mb-12">
+        <h1 className="text-5xl md:text-7xl font-extrabold bg-gradient-to-br from-indigo-400 via-purple-400 to-pink-400 bg-clip-text text-transparent mb-6 tracking-tight">
+          KaraokeGenie
+        </h1>
+        <p className="text-slate-400 text-lg md:text-xl max-w-xl mx-auto">
+          Turn any song into a professional karaoke video instantly.
+          <br/>
+          <span className="text-slate-500 text-base mt-2 block">AI generates the lyrics and visuals. You just press record.</span>
+        </p>
+      </div>
+
+      <div className="relative group cursor-pointer w-full max-w-2xl">
+        <input
+          type="file"
+          accept="audio/*"
+          onChange={handleAudioUpload}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-20"
+        />
+        <div className="bg-slate-900/50 border-2 border-dashed border-indigo-500/30 group-hover:border-indigo-500 group-hover:bg-slate-900 transition-all rounded-3xl p-16 flex flex-col items-center justify-center gap-6 shadow-2xl backdrop-blur-sm">
+            <div className="w-20 h-20 bg-indigo-500/10 rounded-full flex items-center justify-center group-hover:scale-110 transition-transform">
+                <Upload className="w-10 h-10 text-indigo-400" />
+            </div>
+            <div className="text-center">
+                <h3 className="text-2xl font-bold text-slate-200">Drop your song here</h3>
+                <p className="text-slate-500 mt-2">MP3, WAV, or OGG (Max 20MB)</p>
+            </div>
+            <button className="bg-indigo-600 px-8 py-3 rounded-xl font-semibold hover:bg-indigo-500 transition-colors shadow-lg shadow-indigo-500/20">
+                Select Audio File
             </button>
-            <input
-              id="audio-upload"
-              type="file"
-              accept="audio/*"
-              className="hidden"
-              onChange={handleAudioUpload}
-            />
         </div>
-      </header>
+      </div>
+    </div>
+  );
 
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-8">
+  // 2. Processing Step
+  const renderProcessing = () => (
+    <div className="flex flex-col items-center justify-center h-full max-w-md mx-auto animate-in fade-in duration-500">
+        <h2 className="text-2xl font-bold mb-8 flex items-center gap-2">
+            <Sparkles className="w-6 h-6 text-indigo-400" />
+            Creating your experience...
+        </h2>
         
-        {/* Left Column: Visualizer */}
-        <div className="lg:col-span-2 flex flex-col gap-4">
-          <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden shadow-2xl border border-slate-800 ring-1 ring-white/10">
-            <VisualizerCanvas
-              ref={visualizerRef}
-              lyrics={parsedLyrics}
-              currentTime={currentTime}
-              backgroundImage={backgroundImage}
-              width={1280}
-              height={720}
-              isPlaying={isPlaying}
-            />
-            
-            {/* Overlay Controls if needed, or simple status */}
-            {recorderState === RecorderState.RECORDING && (
-              <div className="absolute top-4 right-4 flex items-center gap-2 bg-red-500/90 text-white px-3 py-1 rounded-full text-xs font-bold animate-pulse">
-                <div className="w-2 h-2 bg-white rounded-full" />
-                RECORDING
-              </div>
-            )}
-          </div>
+        <div className="w-full space-y-4">
+            {/* Task 1: Lyrics */}
+            <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                    <Music className="w-5 h-5 text-indigo-400" />
+                    <div>
+                        <div className="font-medium text-slate-200">Listening & Transcribing</div>
+                        <div className="text-xs text-slate-500">Generating synced lyrics...</div>
+                    </div>
+                </div>
+                <div>
+                    {processingStatus.lyrics === 'loading' && <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />}
+                    {processingStatus.lyrics === 'success' && <CheckCircle2 className="w-5 h-5 text-green-500" />}
+                    {processingStatus.lyrics === 'error' && <AlertCircle className="w-5 h-5 text-red-500" />}
+                </div>
+            </div>
 
-          {/* Transport Controls */}
-          <div className="bg-slate-900/50 p-4 rounded-xl border border-slate-800 flex flex-col gap-4">
-            <div className="flex items-center gap-4">
-                <button
-                    onClick={togglePlay}
-                    disabled={!audioSrc || recorderState === RecorderState.RECORDING}
-                    className="w-12 h-12 flex items-center justify-center bg-indigo-600 hover:bg-indigo-500 rounded-full text-white shadow-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                >
-                    {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-1" />}
-                </button>
-                
-                <div className="flex-1 flex flex-col gap-1">
+            {/* Task 2: Art */}
+            <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                    <Video className="w-5 h-5 text-purple-400" />
+                    <div>
+                        <div className="font-medium text-slate-200">Analyzing Vibe</div>
+                        <div className="text-xs text-slate-500">Generating reactive background...</div>
+                    </div>
+                </div>
+                <div>
+                    {processingStatus.art === 'loading' && <Loader2 className="w-5 h-5 animate-spin text-purple-500" />}
+                    {processingStatus.art === 'success' && <CheckCircle2 className="w-5 h-5 text-green-500" />}
+                    {processingStatus.art === 'error' && <AlertCircle className="w-5 h-5 text-red-500" />}
+                </div>
+            </div>
+        </div>
+        
+        <div className="mt-8 text-sm text-slate-500">
+            This usually takes about 10-20 seconds.
+        </div>
+    </div>
+  );
+
+  // 3. Studio Step
+  const renderStudio = () => (
+    <div className="h-full flex flex-col gap-6 animate-in fade-in slide-in-from-right-8 duration-500">
+        {/* Header with Navigation */}
+        <div className="flex justify-between items-center">
+             <button onClick={() => setCurrentStep('upload')} className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors">
+                <ArrowLeft className="w-4 h-4" /> Start Over
+             </button>
+             <h2 className="text-xl font-bold">Studio Mode</h2>
+             <button 
+                onClick={() => setCurrentStep('export')}
+                className="bg-green-600 hover:bg-green-500 text-white px-6 py-2 rounded-lg font-bold flex items-center gap-2 transition-all shadow-lg hover:shadow-green-500/20"
+             >
+                Next: Export <ChevronRight className="w-4 h-4" />
+             </button>
+        </div>
+
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-8 min-h-0">
+            {/* Visualizer Preview (Main) */}
+            <div className="lg:col-span-2 flex flex-col gap-4">
+                <div className="relative aspect-video bg-black rounded-xl overflow-hidden shadow-2xl border border-slate-800">
+                    <VisualizerCanvas
+                        ref={visualizerRef}
+                        lyrics={parsedLyrics}
+                        currentTime={currentTime}
+                        backgroundImage={backgroundImage}
+                        analyser={analyser}
+                        width={1280}
+                        height={720}
+                        isPlaying={isPlaying}
+                    />
+                </div>
+                {/* Playback Controls */}
+                <div className="bg-slate-900/50 p-4 rounded-xl border border-slate-800 flex items-center gap-4">
+                    <button
+                        onClick={togglePlay}
+                        className="w-10 h-10 flex items-center justify-center bg-indigo-600 hover:bg-indigo-500 rounded-full text-white shadow-lg transition-all"
+                    >
+                        {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-1" />}
+                    </button>
                     <input
                         type="range"
                         min="0"
                         max={duration || 100}
                         value={currentTime}
                         onChange={handleSeek}
-                        disabled={!audioSrc || recorderState === RecorderState.RECORDING}
-                        className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                        className="flex-1 h-2 bg-slate-700 rounded-lg cursor-pointer accent-indigo-500"
                     />
-                    <div className="flex justify-between text-xs text-slate-400 font-mono">
-                        <span>{formatTime(currentTime)}</span>
-                        <span>{formatTime(duration)}</span>
-                    </div>
+                    <span className="text-xs font-mono text-slate-400 w-12 text-right">{formatTime(currentTime)}</span>
                 </div>
             </div>
 
-            <div className="flex justify-between items-center border-t border-slate-800 pt-4">
-                 <div className="text-sm text-slate-500">
-                    {recorderState === RecorderState.RECORDING 
-                        ? "Recording in progress... Let the song finish." 
-                        : "Ready to visualize"}
-                 </div>
-                 
-                 <button
-                    onClick={startRecording}
-                    disabled={!audioSrc || recorderState !== RecorderState.IDLE}
-                    className={`flex items-center gap-2 px-6 py-2 rounded-lg font-bold shadow-lg transition-all ${
-                        recorderState === RecorderState.IDLE 
-                        ? 'bg-gradient-to-r from-pink-600 to-rose-600 hover:from-pink-500 hover:to-rose-500 text-white' 
-                        : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    }`}
-                 >
-                    {recorderState === RecorderState.RECORDING ? (
-                        <>Recording...</>
-                    ) : (
-                        <>
-                           <Video className="w-4 h-4" />
-                           Export Video
-                        </>
-                    )}
-                 </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column: Editors & AI */}
-        <div className="flex flex-col gap-6">
-            
-            {/* Image Gen */}
-            <div className="bg-slate-900 p-6 rounded-xl border border-slate-800">
-                <div className="flex items-center gap-2 mb-4 text-indigo-400">
-                    <Wand2 className="w-5 h-5" />
-                    <h2 className="font-semibold">AI Background</h2>
-                </div>
-                <div className="flex gap-2">
-                    <input 
-                        type="text" 
-                        placeholder="Describe the vibe (e.g. 'neon rainy city')"
-                        className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                        value={bgPrompt}
-                        onChange={(e) => setBgPrompt(e.target.value)}
-                    />
-                    <button 
-                        onClick={handleGenerateImage}
-                        disabled={isGeneratingImg || !bgPrompt}
-                        className="bg-slate-800 hover:bg-slate-700 p-2 rounded-lg disabled:opacity-50"
-                    >
-                        {isGeneratingImg ? (
-                            <div className="w-5 h-5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-                        ) : (
-                            <Wand2 className="w-5 h-5" />
-                        )}
-                    </button>
-                </div>
-            </div>
-
-            {/* Lyrics Editor */}
-            <div className="flex-1 bg-slate-900 p-6 rounded-xl border border-slate-800 flex flex-col min-h-[400px]">
-                <div className="flex justify-between items-center mb-4">
-                     <div className="flex items-center gap-2 text-indigo-400">
-                        <Type className="w-5 h-5" />
-                        <h2 className="font-semibold">Lyrics (LRC)</h2>
-                    </div>
-                    <button 
-                        onClick={handleSmartFormat}
-                        disabled={isGeneratingImg || !audioSrc}
-                        className="text-xs text-indigo-300 hover:text-indigo-200 underline disabled:opacity-50"
-                        title="AI will try to format raw text to LRC"
-                    >
-                        Auto-Format
-                    </button>
-                </div>
+            {/* Quick Edits Panel */}
+            <div className="flex flex-col gap-4 min-h-0 overflow-y-auto pr-2">
                 
-                <textarea
-                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg p-4 font-mono text-sm leading-relaxed text-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none resize-none scrollbar-hide"
-                    value={lrcContent}
-                    onChange={(e) => setLrcContent(e.target.value)}
-                    placeholder="[00:12.50] Lyric line goes here..."
+                {/* Lyrics Quick Edit */}
+                <div className="bg-slate-900 rounded-xl border border-slate-800 flex flex-col flex-1 min-h-[200px]">
+                    <div className="p-4 border-b border-slate-800 flex justify-between items-center">
+                        <h3 className="font-semibold flex items-center gap-2"><Edit3 className="w-4 h-4 text-indigo-400"/> Lyrics</h3>
+                        <span className="text-xs text-slate-500">Edit below if needed</span>
+                    </div>
+                    <textarea
+                        className="flex-1 bg-transparent p-4 text-sm font-mono text-slate-300 resize-none outline-none scrollbar-hide"
+                        value={lrcContent}
+                        onChange={(e) => setLrcContent(e.target.value)}
+                    />
+                </div>
+
+                {/* BG Quick Regenerate */}
+                <div className="bg-slate-900 p-4 rounded-xl border border-slate-800">
+                     <h3 className="font-semibold flex items-center gap-2 mb-3"><Sparkles className="w-4 h-4 text-purple-400"/> Background</h3>
+                     <button 
+                        onClick={() => processAudio(audioFile!)}
+                        className="w-full py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm flex items-center justify-center gap-2 transition-colors"
+                     >
+                        <RefreshCw className="w-3 h-3" /> Regenerate All
+                     </button>
+                </div>
+            </div>
+        </div>
+    </div>
+  );
+
+  // 4. Export Step
+  const renderExport = () => (
+     <div className="flex flex-col items-center justify-center h-full animate-in fade-in zoom-in-95 duration-500">
+        <div className="w-full max-w-4xl flex flex-col gap-6">
+            <div className="flex items-center justify-between mb-4">
+                 <button onClick={() => setCurrentStep('studio')} className="text-slate-400 hover:text-white flex items-center gap-2">
+                    <ArrowLeft className="w-4 h-4" /> Back to Studio
+                 </button>
+                 <h2 className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-green-400 to-emerald-400">
+                    {recorderState === RecorderState.RECORDING ? 'Recording in Progress...' : 'Ready to Export'}
+                 </h2>
+                 <div className="w-24"></div> {/* Spacer */}
+            </div>
+
+            <div className="relative aspect-video bg-black rounded-2xl overflow-hidden shadow-[0_0_50px_-12px_rgba(99,102,241,0.25)] border border-slate-700 ring-4 ring-slate-900">
+                <VisualizerCanvas
+                    ref={visualizerRef}
+                    lyrics={parsedLyrics}
+                    currentTime={currentTime}
+                    backgroundImage={backgroundImage}
+                    analyser={analyser}
+                    width={1280}
+                    height={720}
+                    isPlaying={isPlaying}
                 />
-                <p className="text-xs text-slate-500 mt-2">
-                    Format: [mm:ss.xx] Text. Paste raw text and click 'Auto-Format' for AI help.
-                </p>
+                {recorderState === RecorderState.RECORDING && (
+                    <div className="absolute top-6 right-6 flex items-center gap-2 bg-red-600 text-white px-4 py-2 rounded-full font-bold animate-pulse shadow-xl">
+                        <div className="w-3 h-3 bg-white rounded-full" />
+                        REC
+                    </div>
+                )}
+            </div>
+
+            <div className="flex justify-center mt-4">
+                {recorderState === RecorderState.IDLE || recorderState === RecorderState.COMPLETED ? (
+                    <button
+                        onClick={startRecording}
+                        className="group relative flex items-center gap-4 bg-white text-slate-900 px-8 py-4 rounded-full font-bold text-lg hover:scale-105 transition-all shadow-[0_0_40px_-10px_rgba(255,255,255,0.3)]"
+                    >
+                        <div className="w-10 h-10 rounded-full bg-red-600 border-4 border-slate-200 group-hover:bg-red-500 transition-colors" />
+                        Start Recording
+                    </button>
+                ) : (
+                    <button
+                        className="bg-slate-800 text-slate-400 px-8 py-4 rounded-full font-bold text-lg cursor-not-allowed flex items-center gap-3"
+                        disabled
+                    >
+                        <Loader2 className="w-5 h-5 animate-spin" /> Recording... Wait for end
+                    </button>
+                )}
             </div>
             
-            {errorMsg && (
-                <div className="bg-red-500/10 border border-red-500/50 text-red-400 p-4 rounded-lg flex items-start gap-3 text-sm">
-                    <AlertCircle className="w-5 h-5 shrink-0" />
-                    <p>{errorMsg}</p>
-                </div>
+            {recorderState === RecorderState.COMPLETED && (
+                <p className="text-center text-green-400 mt-2 animate-in fade-in slide-in-from-bottom-2">
+                    Video downloaded! Check your downloads folder.
+                </p>
             )}
         </div>
+     </div>
+  );
 
-      </main>
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8 flex flex-col">
+        {/* Hidden Audio Element (Global) */}
+        <audio 
+            ref={audioRef} 
+            src={audioSrc || undefined} 
+            crossOrigin="anonymous" 
+        />
+        
+        {/* Error Toast */}
+        {errorMsg && (
+            <div className="fixed top-4 right-4 z-50 bg-red-500/90 text-white px-6 py-4 rounded-xl shadow-2xl flex items-center gap-3 animate-in fade-in slide-in-from-top-4">
+                <AlertCircle className="w-6 h-6" />
+                <p>{errorMsg}</p>
+                <button onClick={() => setErrorMsg(null)} className="ml-auto hover:bg-white/20 p-1 rounded">
+                    <AlertCircle className="w-4 h-4" /> 
+                </button>
+            </div>
+        )}
+
+        {/* Main Content Area */}
+        <main className="flex-1 container mx-auto h-[calc(100vh-4rem)]">
+            {currentStep === 'upload' && renderUpload()}
+            {currentStep === 'processing' && renderProcessing()}
+            {currentStep === 'studio' && renderStudio()}
+            {currentStep === 'export' && renderExport()}
+        </main>
+        
+        {/* Step Indicator (Bottom) */}
+        <div className="fixed bottom-0 left-0 w-full p-4 flex justify-center pointer-events-none">
+            <div className="bg-slate-900/80 backdrop-blur-md px-6 py-2 rounded-full border border-slate-800 flex gap-4 pointer-events-auto">
+                {(['upload', 'processing', 'studio', 'export'] as Step[]).map((step, idx) => (
+                    <div 
+                        key={step}
+                        className={`w-2 h-2 rounded-full transition-all duration-500 ${
+                            currentStep === step ? 'bg-indigo-500 w-8' : 
+                            (['upload', 'processing', 'studio', 'export'].indexOf(currentStep) > idx) ? 'bg-indigo-900' : 'bg-slate-800'
+                        }`}
+                    />
+                ))}
+            </div>
+        </div>
     </div>
   );
 };
