@@ -102,7 +102,7 @@ const App: React.FC = () => {
         });
 
         try {
-            console.log(`Generating scene ${pendingIndex + 1}/${scenes.length}: ${sceneToProcess.description}`);
+            // console.log(`Generating scene ${pendingIndex + 1}/${scenes.length}: ${sceneToProcess.description}`);
             const imageUrl = await generateBackgroundImage(sceneToProcess.prompt);
             
             setScenes(prev => {
@@ -114,6 +114,7 @@ const App: React.FC = () => {
             console.error(`Failed scene ${pendingIndex}`, err);
             setScenes(prev => {
                 const newScenes = [...prev];
+                // Mark as error so we proceed to next, or retry? Let's mark error.
                 newScenes[pendingIndex] = { ...sceneToProcess, status: 'error' };
                 return newScenes;
             });
@@ -160,68 +161,63 @@ const App: React.FC = () => {
 
   const startProcessing = async (file: File) => {
     try {
+        if (file.size > 25 * 1024 * 1024) {
+             throw new Error("File is too large (max 25MB).");
+        }
+
         const base64Full = await fileToBase64(file);
         const base64Data = base64Full.split(',')[1];
         
-        // 1. Lyrics
-        setProcessingStatus(p => ({ ...p, lyrics: 'loading' }));
-        generateLrcFromAudio(base64Data, file.type)
-            .then(lrc => {
-                setLrcContent(lrc);
-                setProcessingStatus(p => ({ ...p, lyrics: 'success' }));
-            })
-            .catch(e => {
-                console.error(e);
-                setProcessingStatus(p => ({ ...p, lyrics: 'error' }));
-            });
+        // 1. Reset Status
+        setProcessingStatus({ lyrics: 'loading', storyboard: 'loading' });
 
-        // 2. Storyboard -> Scene 1
-        setProcessingStatus(p => ({ ...p, storyboard: 'loading' }));
-        
-        try {
-            const rawScenes = await generateStoryboardFromAudio(base64Data, file.type);
-            // Convert to internal Scene format
-            const sceneObjects: Scene[] = rawScenes.map((s: any, idx: number) => ({
+        // 2. Parallel Execution of Analysis
+        // We do NOT generate images here to avoid hanging. Images are queue-based.
+        const lyricsPromise = generateLrcFromAudio(base64Data, file.type);
+        const storyboardPromise = generateStoryboardFromAudio(base64Data, file.type);
+
+        const [lyricsResult, storyboardResult] = await Promise.allSettled([lyricsPromise, storyboardPromise]);
+
+        // 3. Handle Results
+        if (lyricsResult.status === 'fulfilled') {
+            setLrcContent(lyricsResult.value);
+            setProcessingStatus(prev => ({ ...prev, lyrics: 'success' }));
+        } else {
+            console.error("Lyrics failed", lyricsResult.reason);
+            setLrcContent("[00:00.00] (Lyrics generation failed - please edit manually)");
+            setProcessingStatus(prev => ({ ...prev, lyrics: 'error' }));
+        }
+
+        if (storyboardResult.status === 'fulfilled') {
+            const rawScenes = storyboardResult.value;
+            // Validate scenes
+            const safeScenes = Array.isArray(rawScenes) && rawScenes.length > 0 ? rawScenes : [{
+                time: 0, description: "Start", prompt: "Abstract cinematic music visualization, nebula, 8k"
+            }];
+
+            const sceneObjects: Scene[] = safeScenes.map((s: any, idx: number) => ({
                 id: `scene-${idx}`,
                 time: s.time || (idx * 15),
                 description: s.description || `Scene ${idx+1}`,
-                prompt: s.prompt,
+                prompt: s.prompt || "Abstract visuals",
                 imageUrl: null,
                 status: 'pending'
             }));
             
-            // Generate FIRST image immediately before moving to studio
-            if (sceneObjects.length > 0) {
-                sceneObjects[0].status = 'generating';
-                // Update state immediately so UI knows we have scenes
-                setScenes(sceneObjects);
-                
-                const firstImg = await generateBackgroundImage(sceneObjects[0].prompt);
-                sceneObjects[0].imageUrl = firstImg;
-                sceneObjects[0].status = 'completed';
-                setScenes([...sceneObjects]);
-            } else {
-                // Fallback scene if analysis failed
-                const fallback: Scene = {
-                    id: 'default', time: 0, description: 'Main', prompt: 'Abstract music visualization', imageUrl: null, status: 'pending'
-                };
-                setScenes([fallback]);
-            }
+            setScenes(sceneObjects);
+            setProcessingStatus(prev => ({ ...prev, storyboard: 'success' }));
             
-            setProcessingStatus(p => ({ ...p, storyboard: 'success' }));
-            setTimeout(() => setCurrentStep('studio'), 1000);
-
-        } catch (e) {
-            console.error("Storyboard failed", e);
-            setProcessingStatus(p => ({ ...p, storyboard: 'error' }));
-            // Add a default scene so user isn't stuck
-            setScenes([{ id: 'err', time: 0, description: 'Default', prompt: 'Abstract nebula', imageUrl: null, status: 'pending' }]);
-            setTimeout(() => setCurrentStep('studio'), 1000);
+            // Proceed to studio after short delay to show success state
+            setTimeout(() => setCurrentStep('studio'), 800);
+        } else {
+             throw new Error("Failed to generate visual storyboard. Please try again.");
         }
 
     } catch (err: any) {
+        console.error(err);
         setErrorMsg("Processing failed: " + err.message);
-        setCurrentStep('upload');
+        setProcessingStatus({ lyrics: 'error', storyboard: 'error' });
+        // Don't auto-reset to upload, let user read error
     }
   };
 
@@ -309,10 +305,16 @@ const App: React.FC = () => {
             <Upload className="w-8 h-8 text-indigo-400 group-hover:scale-110 transition-transform" />
             <div className="text-center">
                 <span className="text-slate-200 font-medium text-lg">Drop your audio file</span>
-                <p className="text-slate-500 text-sm mt-1">WAV, MP3, OGG up to 20MB</p>
+                <p className="text-slate-500 text-sm mt-1">WAV, MP3, OGG up to 25MB</p>
             </div>
         </div>
       </label>
+      
+       {errorMsg && (
+        <div className="mt-8 text-red-400 bg-red-950/30 px-4 py-2 rounded border border-red-900 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4" /> {errorMsg}
+        </div>
+      )}
     </div>
   );
 
@@ -338,19 +340,48 @@ const App: React.FC = () => {
                 status={processingStatus.storyboard as any} 
             />
         </div>
+
+        {errorMsg && (
+             <div className="mt-8 w-full text-red-400 bg-red-950/30 px-4 py-3 rounded border border-red-900 flex items-center justify-between gap-2">
+                <span className="text-sm">{errorMsg}</span>
+                <button onClick={() => setCurrentStep('upload')} className="text-xs bg-red-900/50 hover:bg-red-800 px-2 py-1 rounded">Try Again</button>
+             </div>
+        )}
     </div>
   );
 
-  const renderStudio = () => (
+  const renderStudio = () => {
+    const completedScenes = scenes.filter(s => s.status === 'completed').length;
+    const totalScenes = scenes.length;
+    const progressPercent = totalScenes > 0 ? (completedScenes / totalScenes) * 100 : 0;
+    
+    return (
     <div className="flex h-screen overflow-hidden bg-slate-950">
         {/* LEFT SIDEBAR: SCENES */}
         <div className="w-72 bg-slate-900/50 border-r border-slate-800 flex flex-col backdrop-blur-xl z-20">
-            <div className="p-4 border-b border-slate-800 font-bold text-slate-400 text-xs uppercase tracking-wider flex justify-between items-center">
-                <span>Story Scenes</span>
-                <span className="bg-slate-800 px-2 py-0.5 rounded text-indigo-400">
-                    {scenes.filter(s => s.status === 'completed').length}/{scenes.length}
-                </span>
+            <div className="p-4 border-b border-slate-800">
+                <div className="flex justify-between items-center mb-2">
+                    <span className="font-bold text-slate-400 text-xs uppercase tracking-wider">Story Scenes</span>
+                    <span className="text-xs font-mono text-indigo-400">{completedScenes}/{totalScenes}</span>
+                </div>
+                {/* Generation Progress Bar */}
+                <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                    <div 
+                        className="h-full bg-indigo-500 transition-all duration-500 ease-out relative"
+                        style={{ width: `${progressPercent}%` }}
+                    >
+                        {progressPercent < 100 && (
+                            <div className="absolute inset-0 bg-white/30 animate-[shimmer_1s_infinite]" />
+                        )}
+                    </div>
+                </div>
+                {progressPercent < 100 && (
+                     <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" /> Generating visuals in background...
+                     </div>
+                )}
             </div>
+            
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
                 {scenes.map((scene, idx) => (
                     <div 
@@ -371,12 +402,21 @@ const App: React.FC = () => {
                             {scene.imageUrl ? (
                                 <img src={scene.imageUrl} className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity" />
                             ) : (
-                                <div className="w-full h-full flex items-center justify-center text-slate-700">
-                                    {scene.status === 'generating' ? <Loader2 className="w-5 h-5 animate-spin text-indigo-500" /> : <ImageIcon className="w-6 h-6" />}
+                                <div className="w-full h-full flex flex-col items-center justify-center text-slate-700 bg-slate-900/50">
+                                    {scene.status === 'generating' ? (
+                                        <>
+                                            <Loader2 className="w-5 h-5 animate-spin text-indigo-500 mb-2" />
+                                            <span className="text-[10px] text-indigo-400">Generating...</span>
+                                        </>
+                                    ) : scene.status === 'error' ? (
+                                         <AlertCircle className="w-6 h-6 text-red-500/50" />
+                                    ) : (
+                                         <ImageIcon className="w-6 h-6" />
+                                    )}
                                 </div>
                             )}
                             <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-2">
-                                <div className="text-xs font-medium text-white">{scene.description}</div>
+                                <div className="text-xs font-medium text-white line-clamp-1">{scene.description}</div>
                                 <div className="text-[10px] text-slate-400 font-mono">{formatTime(scene.time)}</div>
                             </div>
                         </div>
@@ -485,7 +525,7 @@ const App: React.FC = () => {
             </div>
         </div>
     </div>
-  );
+  )};
 
   const renderExport = () => (
      <div className="flex flex-col items-center justify-center h-screen bg-black relative">
@@ -545,7 +585,7 @@ const App: React.FC = () => {
     <>
         <audio ref={audioRef} src={audioSrc || undefined} crossOrigin="anonymous" />
         
-        {errorMsg && (
+        {errorMsg && currentStep !== 'processing' && currentStep !== 'upload' && (
             <div className="fixed top-4 right-4 z-[100] bg-red-500 text-white px-6 py-4 rounded shadow-2xl animate-in slide-in-from-top-4 flex items-center gap-4">
                 <AlertCircle className="w-5 h-5" />
                 {errorMsg}

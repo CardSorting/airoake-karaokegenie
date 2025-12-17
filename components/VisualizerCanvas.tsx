@@ -116,7 +116,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
       }
 
       // --- 2. Background Rendering (Crossfade + Ken Burns) ---
-      ctx.fillStyle = '#050505'; // Darker base
+      ctx.fillStyle = '#0f172a'; // Slate-900 base
       ctx.fillRect(0, 0, w, h);
 
       // Identify Scenes
@@ -134,9 +134,9 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
       };
 
       const drawSceneLayer = (scene: Scene, opacity: number, index: number) => {
-          if (!scene.imageUrl) return;
+          if (!scene.imageUrl) return false;
           const img = imageCacheRef.current.get(scene.imageUrl);
-          if (!img || !img.complete) return;
+          if (!img || !img.complete) return false;
 
           // Ken Burns logic
           const timeOffset = t - scene.time;
@@ -168,6 +168,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           ctx.globalAlpha = opacity;
           ctx.drawImage(img, 0, 0, img.width, img.height, x, y, scaledW, scaledH);
           ctx.restore();
+          return true;
       };
 
       // Rendering Logic with Fallback and Crossfade
@@ -194,6 +195,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           if (!activeSceneDrawn) {
               // Standard draw
               drawSceneLayer(currentScene, 1.0, currentSceneIndex);
+              activeSceneDrawn = true;
           }
       } else {
           // Current not ready, find last valid scene
@@ -202,10 +204,30 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
               const s = scenesRef.current[fallbackIdx];
               if (s.imageUrl && imageCacheRef.current.has(s.imageUrl)) {
                   drawSceneLayer(s, 1.0, fallbackIdx);
+                  activeSceneDrawn = true;
                   break;
               }
               fallbackIdx--;
           }
+      }
+      
+      // If still nothing drawn (start of song or errors), draw placeholder or generating text
+      if (!activeSceneDrawn) {
+          ctx.save();
+          ctx.fillStyle = '#1e293b'; // Slate-800
+          ctx.fillRect(0,0,w,h);
+          ctx.fillStyle = '#475569';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '60px Inter, sans-serif';
+          ctx.fillText("GENERATING VISUALS...", w/2, h/2);
+          
+          // Simple pulse effect
+          const pulse = (Math.sin(Date.now() / 300) + 1) / 2;
+          ctx.globalAlpha = 0.2 * pulse;
+          ctx.fillStyle = '#6366f1';
+          ctx.fillRect(0,0,w,h);
+          ctx.restore();
       }
 
       // --- 3. Particles ---
