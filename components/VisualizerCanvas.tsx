@@ -119,49 +119,50 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
       ctx.fillStyle = '#050505'; // Darker base
       ctx.fillRect(0, 0, w, h);
 
-      // Find current and next scene
+      // Identify Scenes
       const currentSceneIndex = scenesRef.current.reduce((acc, scene, idx) => {
           return t >= scene.time ? idx : acc;
       }, 0);
       
       const currentScene = scenesRef.current[currentSceneIndex];
-      
-      const drawSceneLayer = (scene: Scene, opacity: number, timeOffset: number, index: number) => {
+      const prevScene = scenesRef.current[currentSceneIndex - 1];
+
+      // Helper for ease-in-out
+      const smoothstep = (min: number, max: number, value: number) => {
+        const x = Math.max(0, Math.min(1, (value - min) / (max - min)));
+        return x * x * (3 - 2 * x);
+      };
+
+      const drawSceneLayer = (scene: Scene, opacity: number, index: number) => {
           if (!scene.imageUrl) return;
           const img = imageCacheRef.current.get(scene.imageUrl);
           if (!img || !img.complete) return;
 
-          // Ken Burns Effect Calculation
-          // Use scene index to alternate zoom direction
-          const duration = 20; // Assume 20s movement cycle if undefined
+          // Ken Burns logic
+          const timeOffset = t - scene.time;
+          const duration = 20; 
           const progress = (timeOffset % duration) / duration;
-          const zoomFactor = 0.15; // 15% zoom
+          const zoomFactor = 0.15;
           
           let scale = 1.0;
           let tx = 0;
-          let ty = 0;
 
-          // Deterministic movement based on scene index parity
+          // Alternate directions based on scene index
           if (index % 2 === 0) {
-              // Zoom In + Pan Right
               scale = 1.0 + (progress * zoomFactor); 
               tx = -(progress * (w * 0.05)); 
           } else {
-              // Zoom Out (Start zoomed in) + Pan Left
               scale = (1.0 + zoomFactor) - (progress * zoomFactor);
               tx = -( (1-progress) * (w * 0.05));
           }
           
-          // Apply Audio Reactivity to Scale (Pulse)
           scale *= bassScale;
 
           const ratio = Math.max(w / img.width, h / img.height);
           const scaledW = img.width * ratio * scale;
           const scaledH = img.height * ratio * scale;
-          
-          // Center then apply pan
           const x = (w - scaledW) / 2 + tx;
-          const y = (h - scaledH) / 2 + ty;
+          const y = (h - scaledH) / 2;
 
           ctx.save();
           ctx.globalAlpha = opacity;
@@ -169,31 +170,48 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           ctx.restore();
       };
 
-      if (currentScene) {
+      // Rendering Logic with Fallback and Crossfade
+      let activeSceneDrawn = false;
+      const currentReady = currentScene && currentScene.imageUrl && imageCacheRef.current.has(currentScene.imageUrl);
+
+      if (currentReady) {
           const timeInScene = t - currentScene.time;
           const fadeDuration = 2.0;
 
-          // If we just transitioned, we need to crossfade from previous
-          if (currentSceneIndex > 0 && timeInScene < fadeDuration) {
-              const prevScene = scenesRef.current[currentSceneIndex - 1];
-              // Draw previous scene fading out
-              // Important: Prev scene continues its own movement trajectory
-              const prevTimeInScene = t - prevScene.time;
-              drawSceneLayer(prevScene, 1.0, prevTimeInScene, currentSceneIndex - 1);
-              
-              // Draw current scene fading in
-              drawSceneLayer(currentScene, timeInScene / fadeDuration, timeInScene, currentSceneIndex);
-          } else {
-              // Just draw current scene
-              drawSceneLayer(currentScene, 1.0, timeInScene, currentSceneIndex);
+          // Check if we should crossfade from previous
+          if (prevScene && timeInScene < fadeDuration) {
+              const prevReady = prevScene.imageUrl && imageCacheRef.current.has(prevScene.imageUrl);
+              if (prevReady) {
+                  // Draw Prev (Bottom)
+                  drawSceneLayer(prevScene, 1.0, currentSceneIndex - 1);
+                  // Draw Current (Top) with Fade
+                  const alpha = smoothstep(0, fadeDuration, timeInScene);
+                  drawSceneLayer(currentScene, alpha, currentSceneIndex);
+                  activeSceneDrawn = true;
+              }
+          }
+
+          if (!activeSceneDrawn) {
+              // Standard draw
+              drawSceneLayer(currentScene, 1.0, currentSceneIndex);
+          }
+      } else {
+          // Current not ready, find last valid scene
+          let fallbackIdx = currentSceneIndex - 1;
+          while(fallbackIdx >= 0) {
+              const s = scenesRef.current[fallbackIdx];
+              if (s.imageUrl && imageCacheRef.current.has(s.imageUrl)) {
+                  drawSceneLayer(s, 1.0, fallbackIdx);
+                  break;
+              }
+              fallbackIdx--;
           }
       }
 
       // --- 3. Particles ---
-      ctx.globalCompositeOperation = 'screen'; // Make particles glow
+      ctx.globalCompositeOperation = 'screen'; 
       particlesRef.current.forEach(p => {
-          // Update
-          p.y += p.vy * bassScale; // Move faster with bass
+          p.y += p.vy * bassScale; 
           p.x += p.vx;
           p.life -= 0.1;
 
@@ -204,16 +222,14 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           if (p.x < 0) p.x = w;
           if (p.x > w) p.x = 0;
 
-          // Draw
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size * (bassScale * 0.8 + 0.2), 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(255, 220, 150, ${p.alpha})`; // Gold dust
+          ctx.fillStyle = `rgba(255, 220, 150, ${p.alpha})`; 
           ctx.fill();
       });
-      ctx.globalCompositeOperation = 'source-over'; // Reset
+      ctx.globalCompositeOperation = 'source-over'; 
 
-      // --- 4. Vignette & Film Grain Overlay ---
-      // Simple vignette gradient
+      // --- 4. Vignette ---
       const gradient = ctx.createRadialGradient(w / 2, h / 2, h * 0.3, w / 2, h / 2, h * 0.85);
       gradient.addColorStop(0, 'rgba(0,0,0,0)');
       gradient.addColorStop(1, 'rgba(0,0,0,0.6)');
@@ -222,7 +238,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
 
       // --- 5. Spectrum ---
       if (frequencyData) {
-        const barCount = 120; // More bars for smoother look
+        const barCount = 120;
         const step = Math.floor(bufferLength / barCount);
         const barWidth = w / barCount;
 
@@ -231,37 +247,32 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           for(let j = 0; j < step; j++) value += frequencyData[i * step + j];
           value /= step;
 
-          // Smooth quadratic falloff for height
           const barHeight = Math.pow((value / 255), 1.5) * (h * 0.25); 
           
           if (barHeight > 1) {
               const x = i * barWidth;
               const y = h - barHeight;
               
-              // Main Bar
               ctx.fillStyle = `rgba(255, 255, 255, 0.3)`;
               ctx.fillRect(x, y, barWidth - 1, barHeight);
-              
-              // Reflection
               ctx.fillStyle = `rgba(255, 255, 255, 0.05)`;
-              ctx.fillRect(x, h, barWidth - 1, barHeight * 0.5); // Extend downwards? Canvas clips, so this won't show unless we move baseline up.
+              ctx.fillRect(x, h, barWidth - 1, barHeight * 0.5); 
           }
         }
       }
 
-      // --- 6. Cinematic Lyrics ---
+      // --- 6. Lyrics ---
       const activeLyricIdx = lyricsRef.current.findIndex((l, i, arr) => {
           const next = arr[i + 1];
           return t >= l.time && (!next || t < next.time);
       });
 
       const centerY = h / 2;
-      const lineHeight = 65; // Increased line height
+      const lineHeight = 65;
       
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       
-      // Draw multiple lines
       for (let i = activeLyricIdx - 2; i <= activeLyricIdx + 2; i++) {
         if (i < 0 || i >= lyricsRef.current.length) continue;
         const line = lyricsRef.current[i];
@@ -269,36 +280,30 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
         const y = centerY + (offset * lineHeight * 1.5);
         
         if (i === activeLyricIdx) {
-             const scale = 1.0 + (bassScale - 1) * 0.15; // Text pulse
-             
+             const scale = 1.0 + (bassScale - 1) * 0.15;
              ctx.save();
              ctx.translate(w/2, y);
              ctx.scale(scale, scale);
              
-             // Main Glow
-             ctx.shadowColor = 'rgba(255, 200, 50, 0.8)'; // Golden glow
+             ctx.shadowColor = 'rgba(255, 200, 50, 0.8)';
              ctx.shadowBlur = 30 * bassScale;
              ctx.shadowOffsetX = 0;
              ctx.shadowOffsetY = 0;
 
-             // Text Gradient
              const textGrad = ctx.createLinearGradient(0, -30, 0, 30);
              textGrad.addColorStop(0, '#ffffff');
-             textGrad.addColorStop(1, '#ffeb3b'); // Fade to yellow
+             textGrad.addColorStop(1, '#ffeb3b');
              
              ctx.fillStyle = textGrad;
-             ctx.font = '900 56px Inter, system-ui, sans-serif'; // Bold cinematic font
+             ctx.font = '900 56px Inter, system-ui, sans-serif';
              ctx.fillText(line.text, 0, 0);
              
-             // Stroke for readability
              ctx.shadowBlur = 0;
              ctx.lineWidth = 2;
              ctx.strokeStyle = 'rgba(0,0,0,0.5)';
              ctx.strokeText(line.text, 0, 0);
-             
              ctx.restore();
         } else {
-             // Inactive lines
              ctx.save();
              ctx.translate(w/2, y);
              const dist = Math.abs(offset);
