@@ -1,10 +1,10 @@
 import React, { useRef, useEffect, forwardRef, useImperativeHandle } from 'react';
-import { LyricLine } from '../types';
+import { LyricLine, Scene } from '../types';
 
 interface VisualizerCanvasProps {
   lyrics: LyricLine[];
+  scenes: Scene[];
   currentTime: number;
-  backgroundImage: string | null;
   width: number;
   height: number;
   isPlaying: boolean;
@@ -17,45 +17,45 @@ export interface VisualizerHandle {
 
 const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
   lyrics,
+  scenes,
   currentTime,
-  backgroundImage,
   width,
   height,
   isPlaying,
   analyser,
 }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const bgImageRef = useRef<HTMLImageElement | null>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   
-  // Refs to access latest props inside animation loop without restarting it
+  // Refs for animation loop
   const currentTimeRef = useRef(currentTime);
   const lyricsRef = useRef(lyrics);
+  const scenesRef = useRef(scenes);
   const analyserRef = useRef(analyser);
 
   useImperativeHandle(ref, () => ({
     getCanvas: () => canvasRef.current,
   }));
 
-  // Update refs when props change
+  // Sync refs
   useEffect(() => { currentTimeRef.current = currentTime; }, [currentTime]);
   useEffect(() => { lyricsRef.current = lyrics; }, [lyrics]);
+  useEffect(() => { scenesRef.current = scenes; }, [scenes]);
   useEffect(() => { analyserRef.current = analyser; }, [analyser]);
 
-  // Load background image
+  // Preload Images logic
   useEffect(() => {
-    if (backgroundImage) {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.src = backgroundImage;
-      img.onload = () => {
-        bgImageRef.current = img;
-      };
-    } else {
-      bgImageRef.current = null;
-    }
-  }, [backgroundImage]);
+    scenes.forEach(scene => {
+        if (scene.imageUrl && !imageCacheRef.current.has(scene.imageUrl)) {
+            const img = new Image();
+            img.crossOrigin = "anonymous";
+            img.src = scene.imageUrl;
+            imageCacheRef.current.set(scene.imageUrl, img);
+        }
+    });
+  }, [scenes]);
 
-  // Main Animation Loop
+  // Animation Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -67,174 +67,166 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
     const render = () => {
       const w = canvas.width;
       const h = canvas.height;
+      const t = currentTimeRef.current;
       
-      // Get Audio Data for pulsing effect
-      const activeAnalyser = analyserRef.current;
+      // --- 1. Audio Analysis ---
       let bassScale = 1.0;
       let frequencyData: Uint8Array | null = null;
       let bufferLength = 0;
 
-      if (activeAnalyser) {
+      if (analyserRef.current) {
+          const activeAnalyser = analyserRef.current;
           bufferLength = activeAnalyser.frequencyBinCount;
           frequencyData = new Uint8Array(bufferLength);
           activeAnalyser.getByteFrequencyData(frequencyData);
           
-          // Calculate Bass Energy (first ~10 bins usually cover sub-bass/bass with fftSize 256)
           let bassEnergy = 0;
-          const bassBins = 8; 
-          for(let i=0; i<bassBins; i++) {
-              bassEnergy += frequencyData[i];
-          }
-          bassEnergy = bassEnergy / bassBins; // Average 0-255
+          for(let i=0; i<8; i++) bassEnergy += frequencyData[i];
+          bassEnergy /= 8;
+          bassScale = 1.0 + (bassEnergy / 255) * 0.08; 
+      }
+
+      // --- 2. Background Rendering (Crossfade) ---
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+
+      // Find current and next scene
+      const currentSceneIndex = scenesRef.current.reduce((acc, scene, idx) => {
+          return t >= scene.time ? idx : acc;
+      }, 0);
+      
+      const currentScene = scenesRef.current[currentSceneIndex];
+      const nextScene = scenesRef.current[currentSceneIndex + 1];
+
+      const drawImage = (scene: Scene, alpha: number, scale: number) => {
+          if (!scene.imageUrl) return;
+          const img = imageCacheRef.current.get(scene.imageUrl);
+          if (!img || !img.complete) return;
+
+          const ratio = Math.max(w / img.width, h / img.height);
+          const scaledW = img.width * ratio * scale;
+          const scaledH = img.height * ratio * scale;
+          const x = (w - scaledW) / 2;
+          const y = (h - scaledH) / 2;
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.drawImage(img, 0, 0, img.width, img.height, x, y, scaledW, scaledH);
+          ctx.restore();
+      };
+
+      // Base layer
+      if (currentScene) {
+        drawImage(currentScene, 1, bassScale);
+      }
+
+      // Crossfade layer
+      // If we are within 2 seconds of the NEXT scene, start fading it in? 
+      // Actually, standard music video logic: Cut or swift fade AT the timestamp.
+      // Let's do a smooth fade starting AT the timestamp of the new scene? No, that delays it.
+      // Let's do a fade where the previous scene lingers.
+      
+      // Simpler approach: If t < currentScene.time + 2.0, fade current in? 
+      // Better: We are always in 'currentScene'. 
+      // Check transition from previous?
+      // Let's implement fade based on "time since scene started".
+      
+      if (currentScene) {
+          const timeSinceStart = t - currentScene.time;
+          const fadeDuration = 1.5;
           
-          // Map to scale: 1.0 (silent) to 1.05 (loud)
-          bassScale = 1.0 + (bassEnergy / 255) * 0.05; 
+          if (timeSinceStart < fadeDuration && currentSceneIndex > 0) {
+              // We just switched. Draw previous scene underneath?
+              // Actually, we already cleared.
+              // We should draw Previous Scene at opacity 1, then Current Scene at opacity (time/duration).
+              
+              const prevScene = scenesRef.current[currentSceneIndex - 1];
+              if (prevScene) {
+                 // Re-draw previous fully first (overwrite the 'Base layer' logic above effectively)
+                 drawImage(prevScene, 1, bassScale); // Pulse the old one too for continuity
+                 // Draw new one with fade
+                 drawImage(currentScene, timeSinceStart / fadeDuration, bassScale);
+              }
+          }
       }
 
-      // 1. Clear & Background with Pulse
-      ctx.clearRect(0, 0, w, h);
+      // Overlay
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.6)';
+      ctx.fillRect(0, 0, w, h);
 
-      if (bgImageRef.current) {
-        const img = bgImageRef.current;
-        const ratio = Math.max(w / img.width, h / img.height);
-        
-        // Scale math to zoom from center
-        const scaledWidth = img.width * ratio * bassScale;
-        const scaledHeight = img.height * ratio * bassScale;
-        const centerShift_x = (w - scaledWidth) / 2;
-        const centerShift_y = (h - scaledHeight) / 2;
-        
-        ctx.save();
-        ctx.globalAlpha = 1;
-        ctx.drawImage(
-          img, 
-          0, 0, img.width, img.height,
-          centerShift_x, centerShift_y, scaledWidth, scaledHeight
-        );
-        ctx.restore();
-        
-        // Dark overlay
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.7)'; // Slate-950 with opacity
-        ctx.fillRect(0, 0, w, h);
-      } else {
-        // Gradient Background
-        const gradient = ctx.createLinearGradient(0, 0, w, h);
-        gradient.addColorStop(0, '#1e1b4b'); // indigo-950
-        gradient.addColorStop(1, '#312e81'); // indigo-900
-        ctx.fillStyle = gradient;
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      // 2. Audio Visualizer (Spectrum)
-      if (frequencyData && bufferLength > 0) {
-        // We'll draw a mirrored spectrum at the bottom
+      // --- 3. Spectrum ---
+      if (frequencyData) {
         const barCount = 64; 
         const step = Math.floor(bufferLength / barCount);
         const barWidth = w / barCount;
 
         for (let i = 0; i < barCount; i++) {
           let value = 0;
-          for(let j = 0; j < step; j++) {
-              value += frequencyData[i * step + j];
-          }
-          value = value / step;
+          for(let j = 0; j < step; j++) value += frequencyData[i * step + j];
+          value /= step;
 
-          const barHeight = (value / 255) * (h * 0.4); 
-          
+          const barHeight = (value / 255) * (h * 0.3); 
           if (barHeight > 0) {
               const x = i * barWidth;
               const y = h - barHeight;
-
               const grad = ctx.createLinearGradient(0, h, 0, y);
-              grad.addColorStop(0, 'rgba(99, 102, 241, 0.9)'); 
-              grad.addColorStop(1, 'rgba(168, 85, 247, 0.1)'); 
-
+              grad.addColorStop(0, 'rgba(129, 140, 248, 0.8)'); 
+              grad.addColorStop(1, 'rgba(192, 132, 252, 0.0)'); 
               ctx.fillStyle = grad;
-              ctx.shadowBlur = 15;
-              ctx.shadowColor = 'rgba(99, 102, 241, 0.5)';
-              
               ctx.fillRect(x, y, barWidth - 2, barHeight);
-              ctx.shadowBlur = 0;
           }
         }
       }
 
-      // 3. Lyrics
-      const currentT = currentTimeRef.current;
-      const currentLyrics = lyricsRef.current;
-      
-      let activeIndex = -1;
-      for (let i = 0; i < currentLyrics.length; i++) {
-        if (currentT >= currentLyrics[i].time) {
-          activeIndex = i;
-        } else {
-          break;
-        }
-      }
+      // --- 4. Lyrics ---
+      const activeLyricIdx = lyricsRef.current.findIndex((l, i, arr) => {
+          const next = arr[i + 1];
+          return t >= l.time && (!next || t < next.time);
+      });
 
       const centerY = h / 2;
-      const lineHeight = 60;
-
+      const lineHeight = 55;
+      
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const range = 3;
       
-      for (let i = activeIndex - range; i <= activeIndex + range; i++) {
-        if (i < 0 || i >= currentLyrics.length) continue;
-
-        const line = currentLyrics[i];
-        const offset = i - activeIndex;
+      for (let i = activeLyricIdx - 2; i <= activeLyricIdx + 2; i++) {
+        if (i < 0 || i >= lyricsRef.current.length) continue;
+        const line = lyricsRef.current[i];
+        const offset = i - activeLyricIdx;
+        const y = centerY + (offset * lineHeight * 1.4);
         
-        const y = centerY + (offset * lineHeight * 1.5);
-        
-        let alpha = 0.3;
-        let scale = 0.8;
-        let glow = false;
-        let fillColor = `rgba(255, 255, 255, ${alpha})`;
-        let shadowColor = 'transparent';
-
-        if (i === activeIndex) {
-          alpha = 1;
-          // Add a bit of pulse to the text too based on bass
-          scale = 1.4 * (1 + (bassScale - 1) * 2); 
-          glow = true;
-          fillColor = '#fde047'; 
-          shadowColor = '#d97706'; 
-        } else if (Math.abs(offset) === 1) {
-          alpha = 0.6;
-          scale = 0.95;
-          fillColor = `rgba(255, 255, 255, ${alpha})`;
+        // Detailed Active Style
+        if (i === activeLyricIdx) {
+             const scale = 1.0 + (bassScale - 1) * 2; // subtle text pulse
+             
+             ctx.save();
+             ctx.translate(w/2, y);
+             ctx.scale(scale, scale);
+             
+             // Glow
+             ctx.shadowColor = 'rgba(250, 204, 21, 0.8)'; // Yellow-400
+             ctx.shadowBlur = 25;
+             ctx.fillStyle = '#fef08a'; // Yellow-200
+             ctx.font = '800 48px Inter, sans-serif';
+             ctx.fillText(line.text, 0, 0);
+             
+             ctx.restore();
         } else {
-            fillColor = `rgba(255, 255, 255, ${alpha})`;
+             ctx.save();
+             ctx.translate(w/2, y);
+             ctx.fillStyle = `rgba(255, 255, 255, ${0.3 - Math.abs(offset)*0.1})`;
+             ctx.font = '600 36px Inter, sans-serif';
+             ctx.fillText(line.text, 0, 0);
+             ctx.restore();
         }
-
-        ctx.save();
-        ctx.translate(w / 2, y);
-        ctx.scale(scale, scale);
-        
-        ctx.font = `bold ${40}px Inter, sans-serif`;
-        
-        if (glow) {
-          ctx.shadowColor = shadowColor; 
-          ctx.shadowBlur = 30;
-          ctx.fillStyle = fillColor;
-        } else {
-          ctx.fillStyle = fillColor;
-          ctx.shadowBlur = 0;
-        }
-
-        ctx.fillText(line.text, 0, 0);
-        ctx.restore();
       }
-      
+
       animationFrameId = requestAnimationFrame(render);
     };
 
     render();
-
-    return () => {
-      cancelAnimationFrame(animationFrameId);
-    };
+    return () => cancelAnimationFrame(animationFrameId);
   }, [width, height]); 
 
   return (
@@ -242,7 +234,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
       ref={canvasRef}
       width={width}
       height={height}
-      className="max-w-full h-auto rounded-lg shadow-2xl border border-slate-700 bg-slate-950"
+      className="w-full h-full object-cover"
     />
   );
 });

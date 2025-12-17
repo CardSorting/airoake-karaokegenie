@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
 
 const getClient = () => {
   const apiKey = process.env.API_KEY;
@@ -11,23 +11,17 @@ const getClient = () => {
 export const generateBackgroundImage = async (prompt: string): Promise<string> => {
   const ai = getClient();
   
-  // Using the image generation model
   const response = await ai.models.generateContent({
     model: 'gemini-2.5-flash-image',
     contents: {
       parts: [
         {
-          text: `Generate a high quality, artistic, atmospheric background image for a music video. The vibe is: ${prompt}. No text in the image.`,
+          text: `Generate a cinematic, atmospheric 4k wallpaper. Style: ${prompt}. No text.`,
         },
       ],
     },
-    config: {
-      // Note: responseMimeType is not supported for nano banana series
-      // imageConfig: { aspectRatio: "16:9" } // Optional if supported by the specific model version
-    }
   });
 
-  // Extract image from response parts
   for (const part of response.candidates?.[0]?.content?.parts || []) {
     if (part.inlineData) {
       return `data:image/png;base64,${part.inlineData.data}`;
@@ -35,33 +29,6 @@ export const generateBackgroundImage = async (prompt: string): Promise<string> =
   }
 
   throw new Error("No image generated");
-};
-
-export const generateLrcFromText = async (rawText: string, songDuration: number): Promise<string> => {
-    const ai = getClient();
-    
-    // This is a best-effort estimation since the model can't hear the song without uploading it.
-    // We ask it to space the lyrics out evenly or logically based on structure.
-    const prompt = `
-      Convert the following song lyrics into LRC format.
-      The song is approximately ${Math.floor(songDuration)} seconds long.
-      Estimate the timestamps to space the lyrics out logically across the duration, 
-      leaving some intro and outro time.
-      Return ONLY the LRC content.
-      
-      Lyrics:
-      ${rawText}
-    `;
-  
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: { parts: [{ text: prompt }] },
-    });
-  
-    let text = response.text || "";
-    // Basic cleanup to remove markdown code blocks if present
-    text = text.replace(/```lrc/g, '').replace(/```/g, '').trim();
-    return text;
 };
 
 export const generateLrcFromAudio = async (audioBase64: string, mimeType: string): Promise<string> => {
@@ -88,31 +55,22 @@ export const generateLrcFromAudio = async (audioBase64: string, mimeType: string
   return text;
 };
 
-export const generateLyricsFromTopic = async (topic: string): Promise<string> => {
-    const ai = getClient();
-    const prompt = `Write a song about "${topic}". 
-    Format it as LRC with estimated timestamps for a 3 minute song. 
-    Structure: Verse 1, Chorus, Verse 2, Chorus, Bridge, Chorus.
-    Return ONLY the LRC content.`;
-  
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: { parts: [{ text: prompt }] },
-    });
-  
-    let text = response.text || "";
-    text = text.replace(/```lrc/g, '').replace(/```/g, '').trim();
-    return text;
-};
-
-export const generateMoodPromptFromAudio = async (audioBase64: string, mimeType: string): Promise<string> => {
+export const generateStoryboardFromAudio = async (audioBase64: string, mimeType: string): Promise<any[]> => {
   const ai = getClient();
+  
+  // We ask for a structured JSON response defining the visual scenes
   const response = await ai.models.generateContent({
     model: 'gemini-2.5-flash',
     contents: {
       parts: [
         {
-            text: "Listen to this audio. Describe a visual art style and specific scene for a background image that perfectly matches the mood, genre, and emotion of the song. Be concise and descriptive, suitable for an image generation prompt. Example output: 'A melancholic rainy window looking out at a city skyline, lo-fi aesthetic, purple and blue hues'."
+            text: `Listen to this song. Break it down into 8 to 12 distinct musical sections (e.g., Intro, Verse 1, Chorus, Bridge, Outro) based on mood/tempo changes. 
+            For each section, provide:
+            1. 'time': Start time in seconds (number).
+            2. 'description': Name of section (string).
+            3. 'prompt': A highly descriptive, artistic visual prompt for an image generator that captures the mood of this specific section. Ensure visual continuity/theme across prompts but vary the intensity/camera angle.
+            
+            Return raw JSON.`
         },
         {
           inlineData: {
@@ -122,7 +80,37 @@ export const generateMoodPromptFromAudio = async (audioBase64: string, mimeType:
         }
       ]
     },
+    config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+            type: Type.ARRAY,
+            items: {
+                type: Type.OBJECT,
+                properties: {
+                    time: { type: Type.NUMBER },
+                    description: { type: Type.STRING },
+                    prompt: { type: Type.STRING }
+                }
+            }
+        }
+    }
   });
 
-  return response.text || "";
+  try {
+      return JSON.parse(response.text || "[]");
+  } catch (e) {
+      console.error("Failed to parse storyboard JSON", e);
+      return [];
+  }
+};
+
+// Fallback if we just have text
+export const generateLrcFromText = async (rawText: string, songDuration: number): Promise<string> => {
+    const ai = getClient();
+    const prompt = `Convert these lyrics to LRC format for a ${Math.floor(songDuration)}s song. Distribute lines evenly. Return ONLY LRC content. Lyrics: ${rawText}`;
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: { parts: [{ text: prompt }] },
+    });
+    return (response.text || "").replace(/```lrc/g, '').replace(/```/g, '').trim();
 };
