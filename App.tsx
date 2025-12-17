@@ -129,7 +129,8 @@ const App: React.FC = () => {
 
         try {
             // console.log(`Generating scene ${pendingIndex + 1}/${scenes.length}: ${sceneToProcess.description}`);
-            const imageUrl = await generateBackgroundImage(sceneToProcess.prompt);
+            // Pass the current aspectRatio to generation function
+            const imageUrl = await generateBackgroundImage(sceneToProcess.prompt, aspectRatio);
             
             setScenes(prev => {
                 const newScenes = [...prev];
@@ -152,7 +153,7 @@ const App: React.FC = () => {
     if (!isGenerating && scenes.length > 0) {
         processQueue();
     }
-  }, [scenes]);
+  }, [scenes, aspectRatio]); // Add aspectRatio to dependency to ensure latest is used
 
 
   // --- Logic ---
@@ -358,37 +359,74 @@ const App: React.FC = () => {
         </p>
       </div>
 
-      {/* Style Selector */}
-      <div className="w-full max-w-2xl mb-8">
-        <div className="flex items-center gap-2 mb-3 text-slate-300 font-medium px-1">
-            <Palette className="w-4 h-4 text-indigo-400" />
-            <span>Select Visual Style</span>
+      {/* Settings Container */}
+      <div className="w-full max-w-2xl mb-8 space-y-6">
+        
+        {/* Style Selector */}
+        <div>
+            <div className="flex items-center gap-2 mb-3 text-slate-300 font-medium px-1">
+                <Palette className="w-4 h-4 text-indigo-400" />
+                <span>Visual Style</span>
+            </div>
+            <div className="grid grid-cols-4 gap-3">
+                {ART_STYLES.map(style => (
+                    <button
+                        key={style}
+                        onClick={() => setSelectedStyle(style)}
+                        className={`px-4 py-3 rounded-xl border text-sm font-medium transition-all ${
+                            selectedStyle === style 
+                            ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/25' 
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:border-slate-700'
+                        }`}
+                    >
+                        {style}
+                    </button>
+                ))}
+            </div>
         </div>
-        <div className="grid grid-cols-4 gap-3">
-            {ART_STYLES.map(style => (
+
+        {/* Aspect Ratio Selector */}
+        <div>
+             <div className="flex items-center gap-2 mb-3 text-slate-300 font-medium px-1">
+                <Monitor className="w-4 h-4 text-indigo-400" />
+                <span>Video Format</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
                 <button
-                    key={style}
-                    onClick={() => setSelectedStyle(style)}
-                    className={`px-4 py-3 rounded-xl border text-sm font-medium transition-all ${
-                        selectedStyle === style 
-                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/25' 
+                    onClick={() => setAspectRatio('16:9')}
+                    className={`flex items-center justify-center gap-3 px-4 py-4 rounded-xl border font-medium transition-all ${
+                        aspectRatio === '16:9'
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/25'
                         : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:border-slate-700'
                     }`}
                 >
-                    {style}
+                    <Monitor className="w-5 h-5" />
+                    <span>Landscape (16:9)</span>
                 </button>
-            ))}
+                <button
+                    onClick={() => setAspectRatio('9:16')}
+                    className={`flex items-center justify-center gap-3 px-4 py-4 rounded-xl border font-medium transition-all ${
+                        aspectRatio === '9:16'
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/25'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:border-slate-700'
+                    }`}
+                >
+                    <Smartphone className="w-5 h-5" />
+                    <span>Portrait (9:16)</span>
+                </button>
+            </div>
         </div>
+
       </div>
 
-      <label className="group relative cursor-pointer w-full max-w-2xl aspect-[4/1]">
+      <label className="group relative cursor-pointer w-full max-w-2xl aspect-[5/1] mt-2">
         <input type="file" accept="audio/*" onChange={handleAudioUpload} className="hidden" />
         <div className="absolute inset-0 bg-gradient-to-r from-indigo-500 to-purple-600 rounded-2xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500" />
         <div className="absolute inset-0 bg-slate-900 border border-slate-700 group-hover:border-indigo-500/50 rounded-2xl flex flex-col items-center justify-center gap-3 transition-all duration-300">
             <Upload className="w-8 h-8 text-indigo-400 group-hover:scale-110 transition-transform" />
             <div className="text-center">
-                <span className="text-slate-200 font-medium text-lg">Drop your audio file</span>
-                <p className="text-slate-500 text-sm mt-1">WAV, MP3, OGG up to 25MB</p>
+                <span className="text-slate-200 font-medium text-lg">Upload Song to Begin</span>
+                <p className="text-slate-500 text-sm mt-1">Supports all common audio formats</p>
             </div>
         </div>
       </label>
@@ -525,6 +563,7 @@ const App: React.FC = () => {
                         <ArrowLeft className="w-4 h-4" /> Start Over
                      </button>
                      <div className="h-4 w-px bg-slate-800"></div>
+                     {/* Aspect Ratio Toggle (Persistent in Studio) */}
                      <div className="flex bg-slate-800/50 rounded-lg p-0.5">
                          <button 
                             onClick={() => setAspectRatio('16:9')}
