@@ -11,8 +11,10 @@ const getClient = () => {
 export const generateBackgroundImage = async (prompt: string): Promise<string> => {
   const ai = getClient();
   
+  // Upgrade to Pro Image model for cinematic quality
+  // Note: 1K resolution is used for balance of speed and quality in the web preview
   const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash-image',
+    model: 'gemini-3-pro-image-preview',
     contents: {
       parts: [
         {
@@ -20,6 +22,12 @@ export const generateBackgroundImage = async (prompt: string): Promise<string> =
         },
       ],
     },
+    config: {
+        imageConfig: {
+            imageSize: '1K',
+            aspectRatio: '16:9'
+        }
+    }
   });
 
   for (const part of response.candidates?.[0]?.content?.parts || []) {
