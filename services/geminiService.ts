@@ -68,7 +68,13 @@ export const generateStoryboardFromAudio = async (audioBase64: string, mimeType:
             For each section, provide:
             1. 'time': Start time in seconds (number).
             2. 'description': Name of section (string).
-            3. 'prompt': A highly descriptive, artistic visual prompt for an image generator that captures the mood of this specific section. Ensure visual continuity/theme across prompts but vary the intensity/camera angle.
+            3. 'prompt': A highly descriptive, artistic visual prompt for an image generator that captures the mood of this specific section.
+            
+            GUIDELINES:
+            - VISUAL STYLE: Cinematic, 8k resolution, highly detailed, atmospheric lighting (volumetric fog, god rays).
+            - CAMERA WORK: Vary camera angles significantly between sections. Use keywords like "Wide establishing shot", "Extreme close-up", "Dutch angle", "Overhead drone shot", "Low angle looking up".
+            - PROGRESSION: The visual intensity should match the song's energy.
+            - THEME: Maintain a cohesive narrative theme but change the perspective and environment dynamics.
             
             Return raw JSON.`
         },
