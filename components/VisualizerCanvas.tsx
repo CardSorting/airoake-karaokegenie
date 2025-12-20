@@ -68,7 +68,9 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
 
   // Initialize particles
   useEffect(() => {
-    if (particlesRef.current.length === 0) {
+    if (particlesRef.current.length === 0 || width !== canvasRef.current?.width || height !== canvasRef.current?.height) {
+      // Re-init particles on resize to ensure they fill screen
+      particlesRef.current = [];
       for (let i = 0; i < 150; i++) {
         particlesRef.current.push({
           x: Math.random() * width,
@@ -97,6 +99,13 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
       const h = canvas.height;
       const t = currentTimeRef.current;
       
+      // Calculate responsive metrics
+      const isPortrait = w < h;
+      const baseFontSize = isPortrait ? w * 0.08 : w * 0.04; // 8% width in portrait, 4% in landscape
+      const activeFontSize = Math.min(baseFontSize * 1.5, 90); // Cap max size
+      const secondaryFontSize = activeFontSize * 0.6;
+      const lineHeight = activeFontSize * 1.5;
+
       // --- 1. Audio Analysis ---
       let bassScale = 1.0;
       let frequencyData: Uint8Array | null = null;
@@ -158,6 +167,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           
           scale *= bassScale;
 
+          // Cover logic (responsive to Aspect Ratio)
           const ratio = Math.max(w / img.width, h / img.height);
           const scaledW = img.width * ratio * scale;
           const scaledH = img.height * ratio * scale;
@@ -219,7 +229,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
           ctx.fillStyle = '#475569';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.font = '60px Inter, sans-serif';
+          ctx.font = `60px Inter, sans-serif`;
           ctx.fillText("GENERATING VISUALS...", w/2, h/2);
           
           // Simple pulse effect
@@ -290,7 +300,6 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
       });
 
       const centerY = h / 2;
-      const lineHeight = 65;
       
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -299,7 +308,7 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
         if (i < 0 || i >= lyricsRef.current.length) continue;
         const line = lyricsRef.current[i];
         const offset = i - activeLyricIdx;
-        const y = centerY + (offset * lineHeight * 1.5);
+        const y = centerY + (offset * lineHeight);
         
         if (i === activeLyricIdx) {
              const scale = 1.0 + (bassScale - 1) * 0.15;
@@ -317,7 +326,16 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
              textGrad.addColorStop(1, '#ffeb3b');
              
              ctx.fillStyle = textGrad;
-             ctx.font = '900 56px Inter, system-ui, sans-serif';
+             ctx.font = `900 ${activeFontSize}px Inter, system-ui, sans-serif`;
+             
+             // Dynamic text measuring to fit width
+             const textWidth = ctx.measureText(line.text).width;
+             const maxWidth = w * 0.9;
+             if (textWidth > maxWidth) {
+                 const fitScale = maxWidth / textWidth;
+                 ctx.scale(fitScale, fitScale);
+             }
+
              ctx.fillText(line.text, 0, 0);
              
              ctx.shadowBlur = 0;
@@ -334,7 +352,15 @@ const VisualizerCanvas = forwardRef<VisualizerHandle, VisualizerCanvasProps>(({
              
              ctx.filter = `blur(${blur}px)`;
              ctx.fillStyle = `rgba(255, 255, 255, ${opacity})`;
-             ctx.font = '700 40px Inter, system-ui, sans-serif';
+             ctx.font = `700 ${secondaryFontSize}px Inter, system-ui, sans-serif`;
+             
+             // Simple check for secondary lines to prevent massive overflow
+             const textWidth = ctx.measureText(line.text).width;
+             if (textWidth > w * 0.9) {
+                 const fitScale = (w * 0.9) / textWidth;
+                 ctx.scale(fitScale, fitScale);
+             }
+
              ctx.fillText(line.text, 0, 0);
              ctx.restore();
         }

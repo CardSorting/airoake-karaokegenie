@@ -24,3 +24,12 @@ export enum RecorderState {
   PROCESSING = 'PROCESSING',
   COMPLETED = 'COMPLETED',
 }
+
+export type AppStep = 'upload' | 'processing' | 'studio' | 'export';
+
+export interface ProcessingState {
+  lyrics: 'idle' | 'loading' | 'success' | 'error';
+  storyboard: 'idle' | 'loading' | 'success' | 'error';
+}
+
+export type AspectRatio = '16:9' | '9:16';
