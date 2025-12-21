@@ -8,7 +8,7 @@ const getClient = () => {
   return new GoogleGenAI({ apiKey });
 };
 
-export const generateBackgroundImage = async (prompt: string, aspectRatio: string): Promise<string> => {
+export const generateBackgroundImage = async (prompt: string): Promise<string> => {
   const ai = getClient();
   
   // Upgrade to Pro Image model for cinematic quality
@@ -25,7 +25,7 @@ export const generateBackgroundImage = async (prompt: string, aspectRatio: strin
     config: {
         imageConfig: {
             imageSize: '1K',
-            aspectRatio: aspectRatio as any
+            aspectRatio: '16:9'
         }
     }
   });
